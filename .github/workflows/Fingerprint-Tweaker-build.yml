@@ -1,0 +1,428 @@
+name: Fingerprint Tweaker APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Fingerprint Tweaker project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/custom/fingerprint
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FingerprintTweaker"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.custom.fingerprint'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.custom.fingerprint'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 4
+                  versionName '4.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
+
+              <application
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:label="Fingerprint Tweaker"
+                  android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <resources>
+              <color name="icon_background">#0B0B12</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M24,62 A30,30 0 0 1 84,62"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFB8A7FF"
+                  android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M33,62 A21,21 0 0 1 75,62"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M42,62 A12,12 0 0 1 66,62"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFB8A7FF"
+                  android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M54,62 L54,84"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/java/com/custom/fingerprint/MainActivity.kt <<'EOF'
+          package com.custom.fingerprint
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              private lateinit var list: LinearLayout
+              private lateinit var status: TextView
+              private var lastResults: List<Triple<String, String, String>> = emptyList()
+              private val tables = arrayOf("system", "secure", "global")
+              private val symbols = arrayOf("✦", "✧", "★", "♥", "☠", "✿", "☾", "⚡", "❖", "◉", "☯", "♛")
+              private val videoKey = "fingerprint_icon_style_resource_a"
+              private val adbCmd = "adb shell pm grant com.custom.fingerprint android.permission.WRITE_SECURE_SETTINGS"
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+              private fun backups() = getSharedPreferences("backup", 0)
+
+              private fun hasPerm() =
+                  checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+
+              private fun tv(t: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+                  text = t
+                  textSize = size
+                  setTextColor(color)
+                  if (bold) typeface = Typeface.DEFAULT_BOLD
+              }
+
+              private fun readValue(table: String, key: String): String? = try {
+                  when (table) {
+                      "system" -> Settings.System.getString(contentResolver, key)
+                      "secure" -> Settings.Secure.getString(contentResolver, key)
+                      else -> Settings.Global.getString(contentResolver, key)
+                  }
+              } catch (_: Exception) { null }
+
+              private fun writeValue(table: String, key: String, value: String?): Boolean = try {
+                  when (table) {
+                      "system" -> Settings.System.putString(contentResolver, key, value)
+                      "secure" -> Settings.Secure.putString(contentResolver, key, value)
+                      else -> Settings.Global.putString(contentResolver, key, value)
+                  }
+              } catch (e: Exception) {
+                  toast("Нет прав на запись. Выдай право командой adb (см. вверху).")
+                  false
+              }
+
+              private fun scan(regex: Regex): List<Triple<String, String, String>> {
+                  val out = ArrayList<Triple<String, String, String>>()
+                  val uris = listOf(
+                      "system" to Settings.System.CONTENT_URI,
+                      "secure" to Settings.Secure.CONTENT_URI,
+                      "global" to Settings.Global.CONTENT_URI
+                  )
+                  for ((table, uri) in uris) {
+                      try {
+                          contentResolver.query(uri, arrayOf("name", "value"), null, null, null)?.use { c ->
+                              while (c.moveToNext()) {
+                                  val name = c.getString(0) ?: continue
+                                  if (regex.containsMatchIn(name)) out.add(Triple(table, name, c.getString(1) ?: ""))
+                              }
+                          }
+                      } catch (_: Exception) {}
+                  }
+                  return out.sortedWith(compareBy<Triple<String, String, String>>({ it.second }, { it.first }))
+              }
+
+              private fun refreshStatus() {
+                  val ok = hasPerm()
+                  status.text = if (ok) "✔ Право на запись выдано"
+                  else "✖ Права на запись нет. Один раз выполни с компьютера (USB-отладка включена):\n$adbCmd"
+                  status.setTextColor(if (ok) 0xFF7CFF9B.toInt() else 0xFFFFB86B.toInt())
+              }
+
+              private fun editDialog(table: String, key: String, preset: String? = null) {
+                  val cur = readValue(table, key)
+                  val input = EditText(this).apply {
+                      setText(preset ?: cur ?: "")
+                      setTextColor(Color.BLACK)
+                      inputType = InputType.TYPE_CLASS_TEXT
+                      setSelection(text.length)
+                  }
+                  val symRow = LinearLayout(this)
+                  for (s in symbols) {
+                      symRow.addView(Button(this).apply {
+                          text = s
+                          isAllCaps = false
+                          minWidth = 0
+                          minimumWidth = 0
+                          setOnClickListener { input.setText(s); input.setSelection(input.text.length) }
+                      })
+                  }
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(8), dp(20), 0)
+                      addView(input)
+                      addView(HorizontalScrollView(this@MainActivity).apply { addView(symRow) })
+                  }
+                  val bkKey = "$table/$key"
+                  val b = AlertDialog.Builder(this)
+                      .setTitle("$table · $key")
+                      .setMessage("Сейчас: " + (cur ?: "(нет значения)"))
+                      .setView(box)
+                      .setPositiveButton("Сохранить") { _, _ ->
+                          if (!backups().contains(bkKey)) backups().edit().putString(bkKey, cur ?: "\u0000none").apply()
+                          if (writeValue(table, key, input.text.toString())) {
+                              toast("Записано. Заблокируй экран или перезагрузи телефон, чтобы увидеть результат")
+                          }
+                      }
+                      .setNegativeButton("Закрыть", null)
+                  if (backups().contains(bkKey)) {
+                      b.setNeutralButton("Откатить") { _, _ ->
+                          val old = backups().getString(bkKey, null)
+                          if (writeValue(table, key, if (old == "\u0000none") null else old)) {
+                              backups().edit().remove(bkKey).apply()
+                              toast("Вернул старое значение")
+                          }
+                      }
+                  }
+                  b.show()
+              }
+
+              private fun showResults(rx: Regex) {
+                  list.removeAllViews()
+                  val res = scan(rx)
+                  lastResults = res
+                  list.addView(tv("Найдено: ${res.size}", 13f, 0xFFCCCCCC.toInt(), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+                  for ((table, name, value) in res) {
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(10), dp(8), dp(10), dp(8))
+                          setBackgroundColor(0x22FFFFFF)
+                          setOnClickListener { editDialog(table, name) }
+                      }
+                      row.addView(tv(name, 13f, Color.WHITE, true))
+                      row.addView(tv("$table = " + value.take(80), 11f, 0xFFAAAAAA.toInt()))
+                      list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) })
+                  }
+                  if (res.isEmpty()) list.addView(tv("Ничего не нашлось.", 12f, 0xFF999999.toInt()))
+              }
+
+              private fun report(): String {
+                  val sb = StringBuilder()
+                  sb.append("${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
+                  sb.append("Build: ${Build.DISPLAY}\n")
+                  sb.append("Fingerprint keys: ${lastResults.size}\n")
+                  for ((t, k, v) in lastResults.take(250)) sb.append("$t/$k = ${v.take(60)}\n")
+                  return sb.toString()
+              }
+
+              private fun restoreAll() {
+                  val all = backups().all
+                  if (all.isEmpty()) { toast("Нет изменений для отката"); return }
+                  var n = 0
+                  for ((k, v) in all) {
+                      val table = k.substringBefore("/")
+                      val key = k.substringAfter("/")
+                      val old = v as? String ?: continue
+                      if (writeValue(table, key, if (old == "\u0000none") null else old)) {
+                          backups().edit().remove(k).apply()
+                          n++
+                      }
+                  }
+                  toast("Откатил ключей: $n")
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(26), dp(18), dp(26))
+                      setBackgroundColor(0xFF0B0B12.toInt())
+                  }
+                  root.addView(tv("FINGERPRINT TWEAKER", 22f, Color.WHITE, true))
+                  root.addView(tv("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n${Build.DISPLAY}", 11f, 0xFFAAAAAA.toInt()).apply {
+                      setPadding(0, dp(4), 0, dp(14))
+                  })
+                  status = tv("", 12f)
+                  root.addView(status)
+                  root.addView(Button(this).apply {
+                      text = "Скопировать команду adb"
+                      isAllCaps = false
+                      setOnClickListener {
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("adb", adbCmd))
+                          toast("Команда скопирована")
+                      }
+                  })
+
+                  root.addView(tv("Как это работает", 15f, Color.WHITE, true).apply { setPadding(0, dp(16), 0, dp(4)) })
+                  root.addView(tv(
+                      "Иконку отпечатка рисует система, а не приложение, поэтому меняется она через системные настройки. " +
+                      "В видео-инструкции используют ключ $videoKey (это ключ телефона vivo). " +
+                      "На Tecno он может называться иначе или не существовать — кнопка «Найти ключи» покажет, что есть на твоём телефоне.",
+                      11f, 0xFFBBBBBB.toInt()))
+
+                  root.addView(Button(this).apply {
+                      text = "1. Найти ключи отпечатка"
+                      isAllCaps = false
+                      setOnClickListener { showResults(Regex("finger|udfp|fod|fp_|fpicon|biometric", RegexOption.IGNORE_CASE)) }
+                  })
+                  root.addView(Button(this).apply {
+                      text = "2. Ключ из видео: $videoKey"
+                      isAllCaps = false
+                      setOnClickListener {
+                          val found = tables.firstOrNull { readValue(it, videoKey) != null }
+                          if (found == null) toast("Этого ключа на телефоне нет — выбери подходящий из списка")
+                          else editDialog(found, videoKey, "✦")
+                      }
+                  })
+                  val q = EditText(this).apply {
+                      hint = "Свой поиск (например icon, unlock, aod)"
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(0xFF777777.toInt())
+                      setSingleLine()
+                  }
+                  root.addView(q)
+                  root.addView(Button(this).apply {
+                      text = "Искать по всем настройкам"
+                      isAllCaps = false
+                      setOnClickListener {
+                          val t = q.text.toString().trim()
+                          if (t.isNotEmpty()) showResults(Regex(Regex.escape(t), RegexOption.IGNORE_CASE))
+                      }
+                  })
+                  root.addView(Button(this).apply {
+                      text = "Скопировать отчёт (можно отправить мне)"
+                      isAllCaps = false
+                      setOnClickListener {
+                          if (lastResults.isEmpty()) showResults(Regex("finger|udfp|fod|fp_|fpicon|biometric", RegexOption.IGNORE_CASE))
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("report", report()))
+                          toast("Отчёт скопирован")
+                      }
+                  })
+                  root.addView(Button(this).apply {
+                      text = "Откатить все мои изменения"
+                      isAllCaps = false
+                      setOnClickListener { restoreAll() }
+                  })
+                  list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  root.addView(list)
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+                  refreshStatus()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refreshStatus()
+              }
+          }
+          EOF
+
+      - name: Build Fingerprint Tweaker
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fingerprint-Tweaker
+          path: app/build/outputs/apk/debug/app-debug.apk
