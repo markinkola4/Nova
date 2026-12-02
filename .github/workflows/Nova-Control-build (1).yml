@@ -1,0 +1,1407 @@
+name: Nova Control APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Nova Control project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/custom/controlcenter
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "NovaControl"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.custom.controlcenter'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.custom.controlcenter'
+                  minSdk 26
+                  targetSdk 28
+                  versionCode 4
+                  versionName '4.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.BLUETOOTH"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+
+              <application
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:label="Nova Control"
+                  android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"/>
+
+                  <service
+                      android:name=".MediaListener"
+                      android:label="Nova Control"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService"/>
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <resources>
+              <color name="icon_background">#080808</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#00000000"
+                  android:strokeColor="#FFFFFFFF" android:strokeWidth="6"
+                  android:pathData="M54,14 A40,40 0,1 0,54 94"/>
+              <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6"
+                  android:strokeLineCap="round"
+                  android:pathData="M35,38 L73,38 M35,54 L73,54 M35,70 L73,70"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/java/com/custom/controlcenter/Widgets.kt <<'EOF'
+          package com.custom.controlcenter
+
+          import android.content.Context
+          import android.graphics.*
+          import android.view.HapticFeedbackConstants
+          import android.view.MotionEvent
+          import android.view.View
+          import java.io.File
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.math.*
+          import kotlin.random.Random
+
+          object Skin {
+              var glass = false
+              fun load(c: Context) { glass = c.getSharedPreferences("nova", 0).getBoolean("glass", false) }
+              fun save(c: Context) { c.getSharedPreferences("nova", 0).edit().putBoolean("glass", glass).apply() }
+              val tile: Int get() = if (glass) 0x40FFFFFF.toInt() else 0x2EFFFFFF.toInt()
+              val stroke: Int get() = if (glass) 0x80FFFFFF.toInt() else 0x1AFFFFFF.toInt()
+              val activeBg: Int get() = if (glass) 0xEEFFFFFF.toInt() else 0xFF000000.toInt()
+              val activeFg: Int get() = if (glass) 0xFF202024.toInt() else 0xFFFFFFFF.toInt()
+          }
+
+          object Art {
+              private val cache = HashMap<String, Bitmap?>()
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+              fun get(ctx: Context, slot: String): Bitmap? = cache.getOrPut(slot) {
+                  val f = File(ctx.filesDir, "art_$slot.jpg")
+                  if (f.exists()) BitmapFactory.decodeFile(f.path) else null
+              }
+
+              fun clear() = cache.clear()
+
+              fun cover(c: Canvas, b: Bitmap, w: Float, h: Float) {
+                  val scale = max(w / b.width, h / b.height)
+                  val sw = (w / scale).toInt()
+                  val sh = (h / scale).toInt()
+                  val sx = (b.width - sw) / 2
+                  val sy = (b.height - sh) / 2
+                  c.drawBitmap(b, Rect(sx, sy, sx + sw, sy + sh), RectF(0f, 0f, w, h), paint)
+              }
+          }
+
+          fun View.pop() {
+              performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+              animate().scaleX(0.88f).scaleY(0.88f).setDuration(70).withEndAction {
+                  animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+              }.start()
+          }
+
+          object Icons {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private fun st() { p.style = Paint.Style.STROKE }
+              private fun fi() { p.style = Paint.Style.FILL }
+
+              private fun speaker(c: Canvas) {
+                  fi()
+                  val s = Path()
+                  s.moveTo(3f, 9f); s.lineTo(7f, 9f); s.lineTo(12f, 4f)
+                  s.lineTo(12f, 20f); s.lineTo(7f, 15f); s.lineTo(3f, 15f); s.close()
+                  c.drawPath(s, p)
+              }
+
+              fun draw(c: Canvas, kind: String, cx: Float, cy: Float, size: Float, color: Int) {
+                  c.save()
+                  c.translate(cx - size / 2f, cy - size / 2f)
+                  c.scale(size / 24f, size / 24f)
+                  p.shader = null
+                  p.color = color
+                  p.strokeWidth = 2f
+                  p.strokeCap = Paint.Cap.ROUND
+                  p.strokeJoin = Paint.Join.ROUND
+                  when (kind) {
+                      "wifi" -> {
+                          st()
+                          for (r in floatArrayOf(5f, 9f, 13f)) {
+                              c.drawArc(RectF(12f - r, 19f - r, 12f + r, 19f + r), 225f, 90f, false, p)
+                          }
+                          fi(); c.drawCircle(12f, 19f, 1.6f, p)
+                      }
+                      "bt" -> {
+                          st()
+                          val s = Path()
+                          s.moveTo(7f, 7f); s.lineTo(17f, 17f); s.lineTo(12f, 22f)
+                          s.lineTo(12f, 2f); s.lineTo(17f, 7f); s.lineTo(7f, 17f)
+                          c.drawPath(s, p)
+                      }
+                      "data" -> {
+                          st()
+                          val s = Path()
+                          s.moveTo(8f, 20f); s.lineTo(8f, 5f)
+                          s.moveTo(4f, 9f); s.lineTo(8f, 4f); s.lineTo(12f, 9f)
+                          s.moveTo(16f, 4f); s.lineTo(16f, 19f)
+                          s.moveTo(12f, 15f); s.lineTo(16f, 20f); s.lineTo(20f, 15f)
+                          c.drawPath(s, p)
+                      }
+                      "cast" -> {
+                          st()
+                          c.drawRoundRect(RectF(3f, 3f, 21f, 21f), 3f, 3f, p)
+                          for (r in floatArrayOf(4f, 8f)) {
+                              c.drawArc(RectF(8f - r, 16f - r, 8f + r, 16f + r), 270f, 90f, false, p)
+                          }
+                          fi(); c.drawCircle(8f, 16f, 1.4f, p)
+                      }
+                      "batt" -> {
+                          st()
+                          c.drawRoundRect(RectF(6f, 5f, 18f, 22f), 2.5f, 2.5f, p)
+                          c.drawLine(12f, 10f, 12f, 17f, p)
+                          c.drawLine(8.5f, 13.5f, 15.5f, 13.5f, p)
+                          fi(); c.drawRect(RectF(9.5f, 2f, 14.5f, 5f), p)
+                      }
+                      "torch" -> {
+                          fi()
+                          val s = Path()
+                          s.moveTo(8f, 2f); s.lineTo(16f, 2f); s.lineTo(16f, 7f); s.lineTo(14f, 11f)
+                          s.lineTo(14f, 22f); s.lineTo(10f, 22f); s.lineTo(10f, 11f); s.lineTo(8f, 7f); s.close()
+                          c.drawPath(s, p)
+                      }
+                      "loc" -> {
+                          fi()
+                          val s = Path()
+                          s.fillType = Path.FillType.EVEN_ODD
+                          s.moveTo(12f, 22f)
+                          s.cubicTo(5f, 15f, 5f, 11f, 5f, 9f)
+                          s.arcTo(RectF(5f, 2f, 19f, 16f), 180f, 180f)
+                          s.cubicTo(19f, 11f, 19f, 15f, 12f, 22f)
+                          s.close()
+                          s.addCircle(12f, 9f, 2.6f, Path.Direction.CW)
+                          c.drawPath(s, p)
+                      }
+                      "moon" -> {
+                          fi()
+                          val a = Path(); a.addCircle(12f, 12f, 9f, Path.Direction.CW)
+                          val b = Path(); b.addCircle(17f, 8f, 8f, Path.Direction.CW)
+                          a.op(b, Path.Op.DIFFERENCE)
+                          c.drawPath(a, p)
+                      }
+                      "sun" -> {
+                          st()
+                          c.drawCircle(12f, 12f, 4.2f, p)
+                          for (i in 0 until 8) {
+                              val ang = i * PI.toFloat() / 4f
+                              c.drawLine(12f + cos(ang) * 7.5f, 12f + sin(ang) * 7.5f,
+                                  12f + cos(ang) * 10.5f, 12f + sin(ang) * 10.5f, p)
+                          }
+                      }
+                      "vol" -> {
+                          speaker(c)
+                          st()
+                          for (r in floatArrayOf(5f, 9f)) {
+                              c.drawArc(RectF(12f - r, 12f - r, 12f + r, 12f + r), -45f, 90f, false, p)
+                          }
+                      }
+                      "mute" -> {
+                          speaker(c)
+                          st()
+                          c.drawLine(16f, 9f, 22f, 15f, p)
+                          c.drawLine(22f, 9f, 16f, 15f, p)
+                      }
+                      "rotate" -> {
+                          st()
+                          c.drawArc(RectF(4f, 4f, 20f, 20f), 40f, 280f, false, p)
+                          c.drawLine(18f, 7f, 18f, 2.5f, p)
+                          c.drawLine(18f, 7f, 22.5f, 7f, p)
+                      }
+                      "plane" -> {
+                          fi()
+                          val s = Path()
+                          s.moveTo(12f, 2f); s.lineTo(14f, 9f); s.lineTo(22f, 14f); s.lineTo(22f, 16f)
+                          s.lineTo(14f, 13.5f); s.lineTo(14f, 19f); s.lineTo(16.5f, 21f); s.lineTo(16.5f, 22f)
+                          s.lineTo(12f, 21f); s.lineTo(7.5f, 22f); s.lineTo(7.5f, 21f); s.lineTo(10f, 19f)
+                          s.lineTo(10f, 13.5f); s.lineTo(2f, 16f); s.lineTo(2f, 14f); s.lineTo(10f, 9f); s.close()
+                          c.drawPath(s, p)
+                      }
+                      "prev" -> {
+                          fi()
+                          c.drawRect(RectF(5f, 5f, 7.2f, 19f), p)
+                          val s = Path(); s.moveTo(19f, 5f); s.lineTo(9f, 12f); s.lineTo(19f, 19f); s.close()
+                          c.drawPath(s, p)
+                      }
+                      "next" -> {
+                          fi()
+                          c.drawRect(RectF(16.8f, 5f, 19f, 19f), p)
+                          val s = Path(); s.moveTo(5f, 5f); s.lineTo(15f, 12f); s.lineTo(5f, 19f); s.close()
+                          c.drawPath(s, p)
+                      }
+                      "play" -> {
+                          fi()
+                          val s = Path(); s.moveTo(7f, 4f); s.lineTo(20f, 12f); s.lineTo(7f, 20f); s.close()
+                          c.drawPath(s, p)
+                      }
+                      "pause" -> {
+                          fi()
+                          c.drawRoundRect(RectF(6f, 4f, 10f, 20f), 1f, 1f, p)
+                          c.drawRoundRect(RectF(14f, 4f, 18f, 20f), 1f, 1f, p)
+                      }
+                  }
+                  c.restore()
+              }
+          }
+
+          class GlassButton(ctx: Context, kind: String, private val plainIdle: Boolean = false) : View(ctx) {
+              var kind: String = kind
+                  set(v) { field = v; invalidate() }
+              var active: Boolean = false
+                  set(v) { field = v; invalidate() }
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              init { isClickable = true }
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val d = min(w, h)
+                  val cx = w / 2f
+                  val cy = h / 2f
+                  if (active || !plainIdle) {
+                      p.style = Paint.Style.FILL
+                      p.color = if (active) Skin.activeBg else Skin.tile
+                      c.drawCircle(cx, cy, d / 2f, p)
+                      if (!active) {
+                          p.style = Paint.Style.STROKE
+                          p.strokeWidth = 2f
+                          p.color = Skin.stroke
+                          c.drawCircle(cx, cy, d / 2f - 1f, p)
+                      }
+                  }
+                  Icons.draw(c, kind, cx, cy, d * 0.46f, if (active) Skin.activeFg else Color.WHITE)
+              }
+          }
+
+          class VSlider(
+              ctx: Context,
+              private val kind: String,
+              private val slot: String,
+              var value: Float,
+              private val onChange: (Float) -> Unit
+          ) : View(ctx) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f }
+              private val clip = Path()
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  clip.reset()
+                  clip.addRoundRect(RectF(0f, 0f, w, h), w / 2f, w / 2f, Path.Direction.CW)
+                  c.save()
+                  c.clipPath(clip)
+                  val bmp = Art.get(context, slot)
+                  p.style = Paint.Style.FILL
+                  if (bmp != null) {
+                      Art.cover(c, bmp, w, h)
+                  } else {
+                      val top = if (Skin.glass) 0x55FFFFFF.toInt() else 0xFF2A2630.toInt()
+                      val bot = if (Skin.glass) 0x22FFFFFF.toInt() else 0xFF0E0D10.toInt()
+                      p.shader = LinearGradient(0f, 0f, 0f, h, top, bot, Shader.TileMode.CLAMP)
+                      c.drawRect(0f, 0f, w, h, p)
+                      p.shader = null
+                  }
+                  val level = h * (1f - value)
+                  p.color = 0x66000000.toInt()
+                  c.drawRect(0f, 0f, w, level, p)
+                  p.color = if (Skin.glass) 0x66FFFFFF.toInt() else 0x33FFFFFF.toInt()
+                  c.drawRect(0f, level, w, h, p)
+                  p.color = 0xCCFFFFFF.toInt()
+                  c.drawRect(0f, level - 2f, w, level + 2f, p)
+                  p.color = 0xB3000000.toInt()
+                  c.drawCircle(w / 2f, w * 0.62f, w * 0.3f, p)
+                  Icons.draw(c, kind, w / 2f, w * 0.62f, w * 0.34f, Color.WHITE)
+                  c.restore()
+                  ring.color = Skin.stroke
+                  c.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), w / 2f, w / 2f, ring)
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  return when (e.action) {
+                      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                          parent?.requestDisallowInterceptTouchEvent(true)
+                          value = (1f - e.y / height).coerceIn(0f, 1f)
+                          onChange(value)
+                          invalidate()
+                          true
+                      }
+                      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                      else -> super.onTouchEvent(e)
+                  }
+              }
+          }
+
+          class ArtView(ctx: Context, private val slot: String, private val kind: String, private val pill: Boolean) : View(ctx) {
+              private val st = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE; strokeCap = Paint.Cap.ROUND }
+              private val kst = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.BLACK; strokeCap = Paint.Cap.ROUND }
+              private val fl = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
+              private val bk = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.BLACK }
+              private val tx = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER }
+              private val clip = Path()
+              private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f }
+
+              private fun corner(w: Float, h: Float) =
+                  if (pill) min(w, h) / 2f else 30f * resources.displayMetrics.density
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val r = corner(w, h)
+                  clip.reset()
+                  clip.addRoundRect(RectF(0f, 0f, w, h), r, r, Path.Direction.CW)
+                  c.save()
+                  c.clipPath(clip)
+                  val bmp = Art.get(context, slot)
+                  if (bmp != null) {
+                      Art.cover(c, bmp, w, h)
+                  } else if (Skin.glass) {
+                      drawGlass(c, w, h)
+                  } else {
+                      c.drawColor(Color.BLACK)
+                      when (kind) {
+                          "eyes" -> drawEyes(c, w, h)
+                          "roses" -> {
+                              rose(c, w * 0.5f, h * 0.24f, w * 0.46f, 1)
+                              rose(c, w * 0.5f, h * 0.72f, w * 0.44f, 3)
+                          }
+                          "skull" -> skull(c, w * 0.5f, h * 0.52f, h * 1.05f)
+                          "eye" -> drawBigEye(c, w, h)
+                      }
+                  }
+                  c.restore()
+                  ring.color = Skin.stroke
+                  c.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), r, r, ring)
+              }
+
+              private fun drawGlass(c: Canvas, w: Float, h: Float) {
+                  val g = Paint(Paint.ANTI_ALIAS_FLAG)
+                  g.shader = LinearGradient(0f, 0f, w, h, 0x66FFFFFF.toInt(), 0x14FFFFFF.toInt(), Shader.TileMode.CLAMP)
+                  c.drawRect(0f, 0f, w, h, g)
+                  if (kind == "eyes") {
+                      val t = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                      tx.textSize = h * 0.52f
+                      tx.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+                      c.drawText(t, w / 2f, h / 2f + tx.textSize * 0.35f, tx)
+                  }
+              }
+
+              private fun drawEyes(c: Canvas, w: Float, h: Float) {
+                  val rnd = Random(7)
+                  st.strokeWidth = 2f
+                  for (i in 0 until 30) {
+                      val x = rnd.nextFloat() * w
+                      val y = if (rnd.nextBoolean()) rnd.nextFloat() * h * 0.2f else h * (0.8f + rnd.nextFloat() * 0.2f)
+                      c.drawLine(x, y, x + 10f + rnd.nextFloat() * 22f, y + (rnd.nextFloat() - 0.5f) * 10f, st)
+                  }
+                  val eh = h * 0.36f
+                  eye(c, w * 0.17f, h * 0.55f, eh * 3.4f, eh, 11)
+                  eye(c, w * 0.50f, h * 0.5f, eh * 3.8f, eh * 1.1f, 12)
+                  eye(c, w * 0.84f, h * 0.55f, eh * 3.2f, eh * 0.9f, 13)
+              }
+
+              private fun drawBigEye(c: Canvas, w: Float, h: Float) {
+                  val rnd = Random(5)
+                  st.strokeWidth = 3f
+                  val cx = w * 0.5f
+                  val cy = h * 0.4f
+                  for (i in 0..18) {
+                      val ang = Math.toRadians(180.0 + i * 180.0 / 18.0).toFloat()
+                      val r1 = w * 0.5f
+                      val r2 = w * (0.7f + rnd.nextFloat() * 0.25f)
+                      c.drawLine(cx + cos(ang) * r1, cy + sin(ang) * r1, cx + cos(ang) * r2, cy + sin(ang) * r2, st)
+                  }
+                  c.save()
+                  c.rotate(-15f, cx, cy)
+                  eye(c, cx, cy, w * 0.95f, w * 0.36f, 21)
+                  c.restore()
+              }
+
+              private fun eye(c: Canvas, cx: Float, cy: Float, ew: Float, eh: Float, seed: Int) {
+                  val rnd = Random(seed)
+                  val sw = max(2f, eh * 0.09f)
+                  st.strokeWidth = sw
+                  val lid = Path()
+                  lid.moveTo(cx - ew / 2f, cy)
+                  lid.quadTo(cx, cy - eh * 1.15f, cx + ew / 2f, cy)
+                  lid.quadTo(cx, cy + eh * 1.05f, cx - ew / 2f, cy)
+                  c.drawPath(lid, st)
+                  st.strokeWidth = sw * 0.7f
+                  val brow = Path()
+                  brow.moveTo(cx - ew * 0.52f, cy - eh * 0.8f)
+                  brow.quadTo(cx, cy - eh * 1.7f, cx + ew * 0.52f, cy - eh * 0.75f)
+                  c.drawPath(brow, st)
+                  val ir = eh * 0.62f
+                  st.strokeWidth = sw * 0.8f
+                  c.drawCircle(cx, cy, ir, st)
+                  st.strokeWidth = sw * 0.45f
+                  for (i in 1..4) {
+                      c.drawCircle(
+                          cx + (rnd.nextFloat() - 0.5f) * ir * 0.2f,
+                          cy + (rnd.nextFloat() - 0.5f) * ir * 0.2f,
+                          ir * (1f - i * 0.2f), st
+                      )
+                  }
+                  c.drawCircle(cx, cy, ir * 0.16f, fl)
+                  st.strokeWidth = sw * 0.5f
+                  for (i in 0..10) {
+                      val t = i / 10f
+                      val x = cx - ew / 2f + ew * t
+                      val yb = cy + 2f * (1f - t) * t * eh * 1.05f
+                      val yt = cy - 2f * (1f - t) * t * eh * 1.15f
+                      val dx = (x - cx) * 0.12f
+                      c.drawLine(x, yb, x + dx, yb + eh * (0.15f + rnd.nextFloat() * 0.2f), st)
+                      c.drawLine(x, yt, x + dx, yt - eh * (0.15f + rnd.nextFloat() * 0.2f), st)
+                  }
+              }
+
+              private fun rose(c: Canvas, cx: Float, cy: Float, r: Float, seed: Int) {
+                  st.strokeWidth = max(2f, r * 0.05f)
+                  for (i in 0 until 6) {
+                      val a = i * (PI / 3.0).toFloat() + seed
+                      val px = cx + cos(a) * r * 0.5f
+                      val py = cy + sin(a) * r * 0.5f
+                      c.drawCircle(px, py, r * 0.5f, bk)
+                      c.drawCircle(px, py, r * 0.5f, st)
+                  }
+                  c.drawCircle(cx, cy, r * 0.5f, bk)
+                  c.drawCircle(cx, cy, r * 0.5f, st)
+                  val sp = Path()
+                  val end = 5f * PI.toFloat()
+                  var a = 0f
+                  var first = true
+                  while (a < end) {
+                      val rr = r * 0.46f * a / end
+                      val x = cx + cos(a) * rr
+                      val y = cy + sin(a) * rr
+                      if (first) { sp.moveTo(x, y); first = false } else sp.lineTo(x, y)
+                      a += 0.2f
+                  }
+                  st.strokeWidth = st.strokeWidth * 0.8f
+                  c.drawPath(sp, st)
+              }
+
+              private fun skull(c: Canvas, cx: Float, cy: Float, s: Float) {
+                  c.drawOval(RectF(cx - s * 0.42f, cy - s * 0.48f, cx + s * 0.42f, cy + s * 0.22f), fl)
+                  c.drawRoundRect(RectF(cx - s * 0.3f, cy + s * 0.05f, cx + s * 0.3f, cy + s * 0.45f), s * 0.08f, s * 0.08f, fl)
+                  c.drawOval(RectF(cx - s * 0.32f, cy - s * 0.24f, cx - s * 0.05f, cy + s * 0.07f), bk)
+                  c.drawOval(RectF(cx + s * 0.05f, cy - s * 0.24f, cx + s * 0.32f, cy + s * 0.07f), bk)
+                  val nose = Path()
+                  nose.moveTo(cx, cy + s * 0.02f)
+                  nose.lineTo(cx - s * 0.06f, cy + s * 0.17f)
+                  nose.lineTo(cx + s * 0.06f, cy + s * 0.17f)
+                  nose.close()
+                  c.drawPath(nose, bk)
+                  kst.strokeWidth = max(2f, s * 0.018f)
+                  for (i in -3..3) {
+                      c.drawLine(cx + i * s * 0.075f, cy + s * 0.27f, cx + i * s * 0.075f, cy + s * 0.45f, kst)
+                  }
+                  c.drawLine(cx - s * 0.26f, cy + s * 0.27f, cx + s * 0.26f, cy + s * 0.27f, kst)
+                  val rnd = Random(9)
+                  kst.strokeWidth = max(1.5f, s * 0.012f)
+                  for (i in 0 until 5) {
+                      val x = cx - s * 0.3f + rnd.nextFloat() * s * 0.6f
+                      val y = cy - s * 0.46f + rnd.nextFloat() * s * 0.2f
+                      c.drawLine(x, y, x + (rnd.nextFloat() - 0.5f) * s * 0.15f, y + s * 0.08f, kst)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/custom/controlcenter/MediaListener.kt <<'EOF'
+          package com.custom.controlcenter
+
+          import android.service.notification.NotificationListenerService
+
+          class MediaListener : NotificationListenerService()
+          EOF
+
+          cat > app/src/main/java/com/custom/controlcenter/OverlayService.kt <<'EOF'
+          package com.custom.controlcenter
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.bluetooth.BluetoothAdapter
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.camera2.CameraCharacteristics
+          import android.hardware.camera2.CameraManager
+          import android.media.AudioManager
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
+          import android.media.session.MediaSessionManager
+          import android.media.session.PlaybackState
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.net.Uri
+          import android.net.wifi.WifiManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.Settings
+          import android.text.TextUtils
+          import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.FrameLayout
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class OverlayService : Service() {
+              private lateinit var wm: WindowManager
+              private var bubble: View? = null
+              private var edge: View? = null
+              private var panel: FrameLayout? = null
+              private var sheet: View? = null
+              private var torch = false
+              private var noAccess = false
+              private val handler = Handler(Looper.getMainLooper())
+              private var mediaUpdater: (() -> Unit)? = null
+              private val ticker = object : Runnable {
+                  override fun run() {
+                      if (panel != null) {
+                          mediaUpdater?.invoke()
+                          handler.postDelayed(this, 1000)
+                      }
+                  }
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate() {
+                  super.onCreate()
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  Skin.load(this)
+                  goForeground()
+                  addBubble()
+                  addSwipeZone()
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              private fun goForeground() {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  nm.createNotificationChannel(
+                      NotificationChannel("nova", "Nova Control", NotificationManager.IMPORTANCE_MIN)
+                  )
+                  val n = Notification.Builder(this, "nova")
+                      .setContentTitle("Nova Control работает")
+                      .setContentText("Свайп вниз от верхнего края или кнопка N")
+                      .setSmallIcon(android.R.drawable.ic_menu_manage)
+                      .build()
+                  startForeground(1, n)
+              }
+
+              private fun overlayType() = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+
+              // ---------- плавающая кнопка и зона свайпа ----------
+
+              private fun addBubble() {
+                  val b = TextView(this).apply {
+                      text = "N"
+                      textSize = 17f
+                      typeface = Typeface.DEFAULT_BOLD
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(0xE6000000.toInt())
+                          setStroke(dp(1), 0xFF777777.toInt())
+                      }
+                      elevation = dp(8).toFloat()
+                      alpha = 0.85f
+                  }
+                  val p = WindowManager.LayoutParams(
+                      dp(46), dp(46), overlayType(),
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.END
+                      x = dp(8)
+                      y = dp(220)
+                  }
+                  b.setOnTouchListener(object : View.OnTouchListener {
+                      var sx = 0f
+                      var sy = 0f
+                      var ox = 0
+                      var oy = 0
+                      var moved = false
+                      override fun onTouch(v: View, e: MotionEvent): Boolean {
+                          when (e.action) {
+                              MotionEvent.ACTION_DOWN -> {
+                                  sx = e.rawX; sy = e.rawY
+                                  ox = p.x; oy = p.y
+                                  moved = false
+                                  return true
+                              }
+                              MotionEvent.ACTION_MOVE -> {
+                                  val dx = (e.rawX - sx).toInt()
+                                  val dy = (e.rawY - sy).toInt()
+                                  if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(8)) moved = true
+                                  p.x = (ox - dx).coerceAtLeast(0)
+                                  p.y = (oy + dy).coerceAtLeast(dp(20))
+                                  wm.updateViewLayout(b, p)
+                                  return true
+                              }
+                              MotionEvent.ACTION_UP -> {
+                                  if (!moved) showPanel()
+                                  return true
+                              }
+                          }
+                          return false
+                      }
+                  })
+                  bubble = b
+                  wm.addView(b, p)
+              }
+
+              private fun addSwipeZone() {
+                  val zone = View(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+                  val p = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT, dp(22),
+                      overlayType(),
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  ).apply { gravity = Gravity.TOP }
+                  var startY = 0f
+                  zone.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { startY = e.rawY; true }
+                          MotionEvent.ACTION_UP -> {
+                              if (e.rawY - startY > dp(35)) showPanel()
+                              true
+                          }
+                          else -> true
+                      }
+                  }
+                  edge = zone
+                  wm.addView(zone, p)
+              }
+
+              // ---------- вспомогательные штуки для UI ----------
+
+              private fun bgShape(color: Int, radiusDp: Int) = GradientDrawable().apply {
+                  setColor(color)
+                  cornerRadius = dp(radiusDp).toFloat()
+                  setStroke(dp(1), Skin.stroke)
+              }
+
+              private fun cell(w: Int, h: Int, weight: Float = 0f) =
+                  LinearLayout.LayoutParams(w, h, weight).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+
+              private fun label(t: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+                  text = t
+                  textSize = size
+                  setTextColor(color)
+                  maxLines = 1
+                  ellipsize = TextUtils.TruncateAt.END
+              }
+
+              private fun btn(kind: String, plain: Boolean, active: Boolean, onClick: (GlassButton) -> Unit): GlassButton {
+                  val b = GlassButton(this, kind, plain)
+                  b.active = active
+                  b.setOnClickListener { b.pop(); onClick(b) }
+                  return b
+              }
+
+              private fun launch(action: String) {
+                  try {
+                      startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      closePanel(true)
+                  } catch (_: Exception) {
+                      Toast.makeText(this, "Не удалось открыть настройки", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun launch(intent: Intent) {
+                  try {
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(intent)
+                      closePanel(true)
+                  } catch (_: Exception) {
+                      Toast.makeText(this, "Приложение не найдено", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              // ---------- состояния системы ----------
+
+              private fun wifiOn() = try {
+                  (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).isWifiEnabled
+              } catch (_: Exception) { false }
+
+              private fun btOn() = try {
+                  BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+              } catch (_: Exception) { false }
+
+              private fun dataOn() = try {
+                  val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                  val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                  caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+              } catch (_: Exception) { false }
+
+              private fun locOn() = try {
+                  Settings.Secure.getInt(contentResolver, Settings.Secure.LOCATION_MODE) != 0
+              } catch (_: Exception) { false }
+
+              private fun rotOn() = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+
+              private fun planeOn() = Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+
+              private fun dndOn(): Boolean {
+                  val f = (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).currentInterruptionFilter
+                  return f != NotificationManager.INTERRUPTION_FILTER_ALL && f != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+              }
+
+              // ---------- действия ----------
+
+              @Suppress("DEPRECATION")
+              private fun toggleWifi(b: GlassButton) {
+                  try {
+                      val w = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+                      val target = !w.isWifiEnabled
+                      if (w.setWifiEnabled(target)) b.active = target else launch(Settings.ACTION_WIFI_SETTINGS)
+                  } catch (_: Exception) {
+                      launch(Settings.ACTION_WIFI_SETTINGS)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              private fun toggleBt(b: GlassButton) {
+                  try {
+                      val a = BluetoothAdapter.getDefaultAdapter()
+                      if (a == null) {
+                          Toast.makeText(this, "Bluetooth недоступен", Toast.LENGTH_SHORT).show()
+                          return
+                      }
+                      val target = !a.isEnabled
+                      val ok = if (target) a.enable() else a.disable()
+                      if (ok) b.active = target else launch(Settings.ACTION_BLUETOOTH_SETTINGS)
+                  } catch (_: Exception) {
+                      launch(Settings.ACTION_BLUETOOTH_SETTINGS)
+                  }
+              }
+
+              private fun toggleTorch(b: GlassButton) {
+                  try {
+                      val m = getSystemService(CAMERA_SERVICE) as CameraManager
+                      val id = m.cameraIdList.firstOrNull {
+                          m.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                      }
+                      if (id != null) {
+                          torch = !torch
+                          m.setTorchMode(id, torch)
+                          b.active = torch
+                      }
+                  } catch (_: Exception) {
+                      Toast.makeText(this, "Фонарик недоступен", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun toggleRotate(b: GlassButton) {
+                  if (Settings.System.canWrite(this)) {
+                      val target = if (rotOn()) 0 else 1
+                      Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, target)
+                      b.active = target == 1
+                  } else {
+                      launch(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                  }
+              }
+
+              private fun toggleDnd(b: GlassButton) {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  if (nm.isNotificationPolicyAccessGranted) {
+                      val enable = !dndOn()
+                      nm.setInterruptionFilter(
+                          if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                          else NotificationManager.INTERRUPTION_FILTER_ALL
+                      )
+                      b.active = enable
+                  } else {
+                      launch(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                  }
+              }
+
+              private fun toggleRinger(b: GlassButton) {
+                  val a = getSystemService(AUDIO_SERVICE) as AudioManager
+                  try {
+                      val mute = a.ringerMode == AudioManager.RINGER_MODE_NORMAL
+                      a.ringerMode = if (mute) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
+                      b.active = mute
+                  } catch (_: Exception) {
+                      launch(Settings.ACTION_SOUND_SETTINGS)
+                  }
+              }
+
+              private fun setBrightness(v: Float) {
+                  if (Settings.System.canWrite(this)) {
+                      Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                      Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, (v * 255f).toInt().coerceIn(1, 255))
+                  }
+              }
+
+              private fun mediaKey(code: Int) {
+                  val a = getSystemService(AUDIO_SERVICE) as AudioManager
+                  a.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                  a.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+              }
+
+              private fun currentController(): MediaController? {
+                  return try {
+                      val msm = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
+                      val list = msm.getActiveSessions(ComponentName(this, MediaListener::class.java))
+                      noAccess = false
+                      list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+                  } catch (_: SecurityException) {
+                      noAccess = true
+                      null
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              // ---------- панель ----------
+
+              private fun showPanel() {
+                  if (panel != null) return
+                  Skin.load(this)
+
+                  val root = FrameLayout(this)
+                  root.isFocusableInTouchMode = true
+                  root.setOnClickListener { closePanel(true) }
+                  root.setOnKeyListener { _, code, ev ->
+                      if (code == KeyEvent.KEYCODE_BACK && ev.action == KeyEvent.ACTION_UP) {
+                          closePanel(true); true
+                      } else false
+                  }
+
+                  val content = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(10), dp(12), dp(10), dp(12))
+                      background = if (Skin.glass) bgShape(0x30000000, 34) else GradientDrawable(
+                          GradientDrawable.Orientation.TOP_BOTTOM,
+                          intArrayOf(0xF0343338.toInt(), 0xF01A1A1D.toInt())
+                      ).apply {
+                          cornerRadius = dp(34).toFloat()
+                          setStroke(dp(1), Skin.stroke)
+                      }
+                      setOnClickListener { }
+                  }
+                  val scroll = ScrollView(this).apply {
+                      isVerticalScrollBarEnabled = false
+                      addView(content)
+                  }
+                  root.addView(scroll, FrameLayout.LayoutParams(-1, -2).apply {
+                      gravity = Gravity.TOP
+                      setMargins(dp(8), dp(34), dp(8), dp(8))
+                  })
+
+                  // 1. баннер: нажми — сменить тему (manga / glass)
+                  val banner = ArtView(this, "banner", "eyes", true)
+                  banner.setOnClickListener {
+                      it.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                      Skin.glass = !Skin.glass
+                      Skin.save(this)
+                      closePanel(false)
+                      showPanel()
+                  }
+                  content.addView(banner, cell(-1, dp(76)))
+
+                  // 2. связь + медиа
+                  val row1 = LinearLayout(this)
+                  content.addView(row1)
+
+                  val net = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(8), dp(8), dp(8), dp(8))
+                      background = bgShape(Skin.tile, 30)
+                  }
+                  val nr1 = LinearLayout(this)
+                  val nr2 = LinearLayout(this)
+                  nr1.addView(btn("bt", true, btOn()) { toggleBt(it) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  nr1.addView(btn("data", true, dataOn()) { launch(Settings.ACTION_DATA_ROAMING_SETTINGS) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  nr2.addView(btn("wifi", true, wifiOn()) { toggleWifi(it) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  nr2.addView(btn("cast", true, false) { launch(Settings.ACTION_CAST_SETTINGS) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  net.addView(nr1, LinearLayout.LayoutParams(-1, 0, 1f))
+                  net.addView(nr2, LinearLayout.LayoutParams(-1, 0, 1f))
+                  row1.addView(net, cell(0, dp(150), 1f))
+
+                  // медиаплеер
+                  val media = FrameLayout(this).apply {
+                      background = bgShape(Skin.tile, 30)
+                      clipToOutline = true
+                  }
+                  val artImg = ImageView(this).apply {
+                      scaleType = ImageView.ScaleType.CENTER_CROP
+                      alpha = 0.4f
+                  }
+                  media.addView(artImg, FrameLayout.LayoutParams(-1, -1))
+                  val mcol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(12), dp(10), dp(12), dp(6))
+                  }
+                  val title = label("Ничего не играет", 15f).apply { typeface = Typeface.DEFAULT_BOLD }
+                  val artist = label("Нажми — открыть плеер", 12f, 0xFFCCCCCC.toInt())
+                  val prog = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 1000
+                      progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                      progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x55FFFFFF)
+                  }
+                  val ctrl = LinearLayout(this)
+                  val playBtn = btn("play", true, false) { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                  ctrl.addView(btn("prev", true, false) { mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  ctrl.addView(playBtn, LinearLayout.LayoutParams(0, -1, 1f))
+                  ctrl.addView(btn("next", true, false) { mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }, LinearLayout.LayoutParams(0, -1, 1f))
+                  val head = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setOnClickListener {
+                          if (noAccess) launch(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                          else launch(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC))
+                      }
+                  }
+                  head.addView(title)
+                  head.addView(artist)
+                  mcol.addView(head, LinearLayout.LayoutParams(-1, 0, 1f))
+                  mcol.addView(prog, LinearLayout.LayoutParams(-1, dp(14)))
+                  mcol.addView(ctrl, LinearLayout.LayoutParams(-1, dp(44)))
+                  media.addView(mcol, FrameLayout.LayoutParams(-1, -1))
+                  row1.addView(media, cell(0, dp(150), 1f))
+
+                  mediaUpdater = {
+                      val mc = currentController()
+                      if (mc == null) {
+                          title.text = if (noAccess) "Нужен доступ" else "Ничего не играет"
+                          artist.text = if (noAccess) "Нажми — включить доступ к уведомлениям" else "Нажми — открыть плеер"
+                          prog.progress = 0
+                          playBtn.kind = "play"
+                          artImg.setImageDrawable(null)
+                      } else {
+                          val md = mc.metadata
+                          val ps = mc.playbackState
+                          title.text = md?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Без названия"
+                          artist.text = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+                          val dur = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                          val playing = ps?.state == PlaybackState.STATE_PLAYING
+                          var pos = ps?.position ?: 0L
+                          if (playing && ps != null) {
+                              pos += ((SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime) * ps.playbackSpeed).toLong()
+                          }
+                          prog.progress = if (dur > 0) (pos * 1000L / dur).toInt().coerceIn(0, 1000) else 0
+                          playBtn.kind = if (playing) "pause" else "play"
+                          val bmp = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                              ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                          artImg.setImageBitmap(bmp)
+                      }
+                  }
+                  mediaUpdater?.invoke()
+
+                  // 3. быстрые кнопки + ползунки
+                  val row2 = LinearLayout(this)
+                  content.addView(row2)
+                  val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val circles = LinearLayout(this)
+                  circles.addView(btn("batt", false, false) { launch(Settings.ACTION_BATTERY_SAVER_SETTINGS) }, cell(0, dp(76), 1f))
+                  circles.addView(btn("torch", false, torch) { toggleTorch(it) }, cell(0, dp(76), 1f))
+                  left.addView(circles, LinearLayout.LayoutParams(-1, -2))
+
+                  val loc = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(6), dp(6), dp(6), dp(6))
+                      background = bgShape(Skin.tile, 38)
+                  }
+                  loc.addView(btn("loc", false, locOn()) { launch(Settings.ACTION_LOCATION_SOURCE_SETTINGS) }, LinearLayout.LayoutParams(dp(60), dp(60)))
+                  loc.addView(label("Геолокация", 14f).apply { setPadding(dp(12), 0, 0, 0) })
+                  left.addView(loc, cell(-1, dp(76)))
+                  row2.addView(left, LinearLayout.LayoutParams(0, -2, 2.1f))
+
+                  val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+                  val curBr = try {
+                      Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+                  } catch (_: Exception) { 0.5f }
+                  val brTile = FrameLayout(this)
+                  brTile.addView(VSlider(this, "sun", "bright", curBr) { v ->
+                      if (Settings.System.canWrite(this)) setBrightness(v)
+                      else launch(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                  }, FrameLayout.LayoutParams(-1, -1))
+                  brTile.addView(btn("moon", false, dndOn()) { toggleDnd(it) },
+                      FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+                  row2.addView(brTile, cell(0, dp(160), 1f))
+
+                  val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                  val volTile = FrameLayout(this)
+                  volTile.addView(VSlider(this, "vol", "vol", audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol) { v ->
+                      audio.setStreamVolume(AudioManager.STREAM_MUSIC, (v * maxVol).toInt(), 0)
+                  }, FrameLayout.LayoutParams(-1, -1))
+                  volTile.addView(btn("mute", false, audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) { toggleRinger(it) },
+                      FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+                  row2.addView(volTile, cell(0, dp(160), 1f))
+
+                  // 4. арт + ещё кнопки
+                  val row3 = LinearLayout(this)
+                  content.addView(row3)
+                  row3.addView(ArtView(this, "rose", "roses", true), cell(0, dp(200), 1f))
+                  val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val small = LinearLayout(this)
+                  small.addView(btn("rotate", false, rotOn()) { toggleRotate(it) }, cell(0, dp(76), 1f))
+                  small.addView(btn("plane", false, planeOn()) { launch(Settings.ACTION_AIRPLANE_MODE_SETTINGS) }, cell(0, dp(76), 1f))
+                  mid.addView(small, LinearLayout.LayoutParams(-1, -2))
+                  mid.addView(ArtView(this, "skull", "skull", false), cell(-1, dp(116)))
+                  row3.addView(mid, LinearLayout.LayoutParams(0, -2, 1.75f))
+                  row3.addView(ArtView(this, "eye", "eye", true), cell(0, dp(200), 1f))
+
+                  content.addView(label("N O V A   C O N T R O L", 10f, 0x80FFFFFF.toInt()).apply {
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(8), 0, dp(2))
+                      setOnClickListener { closePanel(true) }
+                  }, LinearLayout.LayoutParams(-1, -2))
+
+                  val p = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      overlayType(),
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP
+                      dimAmount = if (Skin.glass) 0.25f else 0.5f
+                      if (Build.VERSION.SDK_INT >= 31) {
+                          flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                          blurBehindRadius = dp(if (Skin.glass) 40 else 22)
+                      }
+                  }
+
+                  panel = root
+                  sheet = scroll
+                  wm.addView(root, p)
+                  root.requestFocus()
+
+                  scroll.alpha = 0f
+                  scroll.translationY = -dp(40).toFloat()
+                  scroll.animate().alpha(1f).translationY(0f).setDuration(220).start()
+
+                  handler.removeCallbacks(ticker)
+                  handler.postDelayed(ticker, 1000)
+              }
+
+              private fun closePanel(animate: Boolean) {
+                  val p = panel ?: return
+                  val s = sheet
+                  panel = null
+                  sheet = null
+                  mediaUpdater = null
+                  handler.removeCallbacks(ticker)
+                  val remove = { try { wm.removeView(p) } catch (_: Exception) {} }
+                  if (animate && s != null) {
+                      s.animate().alpha(0f).translationY(-dp(30).toFloat()).setDuration(160).withEndAction { remove() }.start()
+                  } else {
+                      remove()
+                  }
+              }
+
+              override fun onDestroy() {
+                  closePanel(false)
+                  bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                  edge?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/custom/controlcenter/MainActivity.kt <<'EOF'
+          package com.custom.controlcenter
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Switch
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.File
+
+          class MainActivity : Activity() {
+              private val slots = arrayOf(
+                  "banner" to "Баннер сверху",
+                  "bright" to "Плитка яркости",
+                  "vol" to "Плитка громкости",
+                  "rose" to "Левая плитка (розы)",
+                  "skull" to "Большая плитка (череп)",
+                  "eye" to "Правая плитка (глаз)"
+              )
+              private var pendingSlot = ""
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+              private fun title(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+                  text = t
+                  textSize = size
+                  setTextColor(color)
+                  gravity = Gravity.CENTER
+                  if (bold) typeface = Typeface.DEFAULT_BOLD
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  Skin.load(this)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setPadding(dp(20), dp(28), dp(20), dp(28))
+                      setBackgroundColor(0xFF1B1B1F.toInt())
+                  }
+                  root.addView(title("NOVA CONTROL", 28f, Color.WHITE, true))
+                  root.addView(title("MANGA • LIQUID GLASS • FLOATING CONTROL CENTER", 11f, 0xFFAAAAAA.toInt()).apply {
+                      setPadding(0, dp(6), 0, dp(22))
+                  })
+
+                  fun b(t: String, onClick: () -> Unit) {
+                      root.addView(Button(this).apply {
+                          text = t
+                          isAllCaps = false
+                          setOnClickListener { onClick() }
+                      })
+                  }
+
+                  b("1. Разрешить отображение поверх приложений") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  }
+                  b("2. Разрешить менять яркость и автоповорот") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                  }
+                  b("3. Доступ к уведомлениям (для плеера)") {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                  }
+                  b("4. Доступ к режиму «Не беспокоить»") {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                  }
+                  b("▶ Запустить Nova Control") {
+                      if (Settings.canDrawOverlays(this)) {
+                          startService(Intent(this, OverlayService::class.java))
+                          toast("Nova Control запущен. Свайп вниз от верха экрана или кнопка N")
+                      } else {
+                          toast("Сначала разреши отображение поверх приложений")
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      }
+                  }
+                  b("■ Остановить Nova Control") {
+                      stopService(Intent(this, OverlayService::class.java))
+                  }
+
+                  root.addView(Switch(this).apply {
+                      text = "Стеклянная тема (liquid glass)"
+                      setTextColor(Color.WHITE)
+                      isChecked = Skin.glass
+                      setPadding(dp(8), dp(18), dp(8), dp(8))
+                      setOnCheckedChangeListener { _, on ->
+                          Skin.glass = on
+                          Skin.save(this@MainActivity)
+                      }
+                  })
+
+                  root.addView(title("Свои картинки для плиток", 15f, Color.WHITE, true).apply {
+                      setPadding(0, dp(18), 0, dp(6))
+                  })
+                  for ((slot, name) in slots) {
+                      b("🖼 $name") {
+                          pendingSlot = slot
+                          startActivityForResult(
+                              Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" }, 100
+                          )
+                      }
+                  }
+                  b("Сбросить все картинки") {
+                      for ((slot, _) in slots) File(filesDir, "art_$slot.jpg").delete()
+                      Art.clear()
+                      toast("Картинки сброшены")
+                  }
+                  root.addView(title("Баннер в панели — нажми, чтобы переключить тему manga / glass", 11f, 0xFF888888.toInt()).apply {
+                      setPadding(0, dp(16), 0, 0)
+                  })
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode != 100 || resultCode != RESULT_OK || pendingSlot.isEmpty()) return
+                  val uri = data?.data ?: return
+                  try {
+                      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                      contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                      var s = 1
+                      while (bounds.outWidth / s > 900 || bounds.outHeight / s > 900) s *= 2
+                      val opts = BitmapFactory.Options().apply { inSampleSize = s }
+                      val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                      if (bmp == null) {
+                          toast("Не удалось прочитать картинку")
+                          return
+                      }
+                      File(filesDir, "art_$pendingSlot.jpg").outputStream().use {
+                          bmp.compress(Bitmap.CompressFormat.JPEG, 88, it)
+                      }
+                      Art.clear()
+                      toast("Картинка установлена")
+                  } catch (e: Exception) {
+                      toast("Ошибка: ${e.message}")
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Nova Control
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nova-Control-Manga-Overlay
+          path: app/build/outputs/apk/debug/app-debug.apk
