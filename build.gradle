@@ -1,0 +1,14 @@
+plugins {
+    id 'com.android.application'
+}
+android {
+    namespace 'com.tecno.screenfix'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.tecno.screenfix'
+        minSdk 23
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+    }
+}
