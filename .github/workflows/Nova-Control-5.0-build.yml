@@ -1,0 +1,436 @@
+name: Nova Control 5.0 - Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/nova-control.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Create Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/novacontrol/app
+          mkdir -p app/src/main/res/values
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "NovaControl"
+          include(":app")
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.novacontrol.app'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.novacontrol.app'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 5
+                  versionName '5.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#FFFFFF</item>
+                  <item name="android:statusBarColor">#090909</item>
+                  <item name="android:navigationBarColor">#090909</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+              </style>
+          </resources>
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+              <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application
+                  android:allowBackup="false"
+                  android:label="Nova Control"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".NovaOverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="User-enabled floating control panel" />
+                  </service>
+                  <service
+                      android:name=".NovaTileService"
+                      android:label="Nova Control"
+                      android:icon="@android:drawable/ic_menu_view"
+                      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.service.quicksettings.action.QS_TILE" />
+                      </intent-filter>
+                  </service>
+                  <service
+                      android:name=".NovaNotificationListener"
+                      android:label="Nova notification access"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/novacontrol/app/MainActivity.kt <<'EOF'
+          package com.novacontrol.app
+
+          import android.app.*
+          import android.app.AlarmManager
+          import android.content.*
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.net.Uri
+          import android.os.*
+          import android.provider.Settings
+          import android.service.notification.NotificationListenerService
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import java.util.Calendar
+
+          class MainActivity : Activity() {
+              private lateinit var root: LinearLayout
+              private val prefs by lazy { getSharedPreferences("nova", MODE_PRIVATE) }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = 0xFF090909.toInt()
+                  window.navigationBarColor = 0xFF090909.toInt()
+                  buildScreen()
+              }
+
+              private fun buildScreen() {
+                  root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(22, 28, 22, 24)
+                      setBackgroundColor(0xFF090909.toInt())
+                  }
+                  val scroll = ScrollView(this)
+                  val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  scroll.addView(content)
+                  root.addView(scroll)
+                  setContentView(root)
+
+                  text(content, "NOVA CONTROL", 27, true)
+                  text(content, "VERSION 5.0  •  HIOS / ANDROID", 11, false)
+                  text(content, "Панель управления", 18, true)
+                  button(content, "Открыть плавающую панель") { openOverlay() }
+                  button(content, "Разрешение «Поверх других приложений»") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  }
+                  button(content, "Доступ к уведомлениям") {
+                      startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                  }
+                  button(content, "Доступ к режиму «Не беспокоить»") {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                  }
+                  button(content, "Разрешение изменять яркость") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                  }
+                  button(content, "Настройки автозапуска / батареи") {
+                      startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                  }
+                  text(content, "ПРОФИЛИ", 18, true)
+                  button(content, "Тихий режим (DND)") { setDnd(true) }
+                  button(content, "Обычный режим") { setDnd(false) }
+                  button(content, "Только важные — настройки DND") {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                  }
+                  button(content, "Включить профиль по расписанию (22:00–07:00)") { scheduleQuietHours() }
+                  text(content, "СОСТОЯНИЕ", 18, true)
+                  text(content, "VPN: ${if (vpnActive()) "активен" else "не обнаружен"}", 14, false)
+                  text(content, "Уведомления: доступ ${if (notificationAccess()) "разрешён" else "не разрешён"}", 14, false)
+                  text(content, "Плитка Nova: добавляется вручную через редактор быстрых настроек.", 13, false)
+                  button(content, "Найти музыку через Google") {
+                      startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra("query", "распознать музыку"))
+                  }
+                  button(content, "Инструкция") { showHelp() }
+                  text(content, "Nova Control — отдельная панель приложения. Она не заменяет системную шторку HiOS.", 12, false)
+              }
+
+              private fun text(parent: LinearLayout, value: String, size: Int, bold: Boolean) {
+                  parent.addView(TextView(this).apply {
+                      text = value
+                      textSize = size.toFloat()
+                      setTextColor(0xFFF2F2F2.toInt())
+                      if (bold) setTypeface(null, android.graphics.Typeface.BOLD)
+                      setPadding(2, 12, 2, 8)
+                  })
+              }
+
+              private fun button(parent: LinearLayout, title: String, action: () -> Unit) {
+                  parent.addView(Button(this).apply {
+                      text = title
+                      isAllCaps = false
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF242424.toInt()))
+                      setOnClickListener { action() }
+                  }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 7 })
+              }
+
+              private fun openOverlay() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      return
+                  }
+                  startService(Intent(this, NovaOverlayService::class.java).setAction("SHOW"))
+              }
+
+              private fun notificationAccess(): Boolean {
+                  val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+                  return enabled.contains(packageName)
+              }
+
+              private fun vpnActive(): Boolean {
+                  val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                  val network = cm.activeNetwork ?: return false
+                  val caps = cm.getNetworkCapabilities(network) ?: return false
+                  return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+              }
+
+              private fun setDnd(enable: Boolean) {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  if (!nm.isNotificationPolicyAccessGranted) {
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                      return
+                  }
+                  nm.setInterruptionFilter(if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL)
+                  Toast.makeText(this, if (enable) "Режим DND включён" else "Обычный режим включён", Toast.LENGTH_SHORT).show()
+              }
+
+              private fun scheduleQuietHours() {
+                  val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
+                  val intent = Intent(this, ProfileReceiver::class.java)
+                  val pending = PendingIntent.getBroadcast(this, 81, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val c = Calendar.getInstance().apply {
+                      set(Calendar.HOUR_OF_DAY, 22); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+                      if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+                  }
+                  alarm.setInexactRepeating(AlarmManager.RTC_WAKEUP, c.timeInMillis, AlarmManager.INTERVAL_DAY, pending)
+                  Toast.makeText(this, "Расписание включено: профиль запускается около 22:00", Toast.LENGTH_LONG).show()
+              }
+
+              private fun showHelp() {
+                  AlertDialog.Builder(this).setTitle("Nova Control — инструкция")
+                      .setMessage("1. Разреши показ поверх других приложений.\\n2. При необходимости включи доступ к уведомлениям и DND.\\n3. Чтобы добавить плитку: открой шторку HiOS → Изменить → перетащи Nova Control в активные плитки.\\n4. Для автозапуска разреши Nova Control в настройках автозапуска HiOS и убери ограничения батареи.\\n\\nНазвания пунктов HiOS могут отличаться. Android может ограничивать фоновые процессы.")
+                      .setPositiveButton("Понятно", null).show()
+              }
+          }
+
+          class NovaOverlayService : Service() {
+              private var window: android.view.WindowManager? = null
+              private var panel: View? = null
+
+              override fun onBind(intent: Intent?) = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "HIDE") { hide(); stopSelf(); return START_NOT_STICKY }
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val manager = getSystemService(NotificationManager::class.java)
+                      manager.createNotificationChannel(NotificationChannel("nova_service", "Nova Control", NotificationManager.IMPORTANCE_LOW))
+                      val notification = Notification.Builder(this, "nova_service")
+                          .setSmallIcon(android.R.drawable.ic_menu_view)
+                          .setContentTitle("Nova Control работает")
+                          .setContentText("Плавающая панель доступна")
+                          .build()
+                      startForeground(5, notification)
+                  }
+                  show()
+                  return START_NOT_STICKY
+              }
+
+              private fun show() {
+                  if (!Settings.canDrawOverlays(this) || panel != null) return
+                  window = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(18, 18, 18, 18)
+                      setBackgroundColor(0xF0141414.toInt())
+                  }
+                  val title = TextView(this).apply {
+                      text = "NOVA CONTROL  ×"
+                      textSize = 18f
+                      setTextColor(-1)
+                      setPadding(4, 8, 4, 16)
+                      setOnClickListener { hide(); stopSelf() }
+                  }
+                  layout.addView(title)
+                  fun action(label: String, callback: () -> Unit) {
+                      layout.addView(Button(this).apply {
+                          text = label; isAllCaps = false
+                          setOnClickListener { callback() }
+                      })
+                  }
+                  action("Яркость") {
+                      val i = Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(i)
+                  }
+                  action("Wi-Fi / Bluetooth") {
+                      startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  }
+                  action("Фонарик") {
+                      try {
+                          val camera = getSystemService(CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                          val id = camera.cameraIdList.first()
+                          camera.setTorchMode(id, true)
+                      } catch (_: Exception) {
+                          startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      }
+                  }
+                  action("Поиск музыки") {
+                      startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra("query", "распознать музыку").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  }
+                  action("Закрыть панель") { hide(); stopSelf() }
+                  panel = layout
+                  val params = android.view.WindowManager.LayoutParams(
+                      (resources.displayMetrics.widthPixels * 0.86f).toInt(),
+                      android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                      if (Build.VERSION.SDK_INT >= 26) android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else android.view.WindowManager.LayoutParams.TYPE_PHONE,
+                      android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                      android.graphics.PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.CENTER
+                      dimAmount = 0.55f
+                  }
+                  try { window?.addView(panel, params) } catch (_: Exception) { panel = null }
+              }
+
+              private fun hide() {
+                  try { if (panel != null) window?.removeView(panel) } catch (_: Exception) {}
+                  panel = null
+              }
+
+              override fun onDestroy() { hide(); super.onDestroy() }
+          }
+
+          class NovaTileService : android.service.quicksettings.TileService() {
+              override fun onClick() {
+                  super.onClick()
+                  val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  startActivityAndCollapse(intent)
+              }
+          }
+
+          class NovaNotificationListener : NotificationListenerService()
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                      val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      if (Build.VERSION.SDK_INT >= 26) notificationManager.createNotificationChannel(
+                          NotificationChannel("nova_boot", "Nova Control", NotificationManager.IMPORTANCE_LOW)
+                      )
+                      val launch = PendingIntent.getActivity(
+                          context, 1, Intent(context, MainActivity::class.java),
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                      )
+                      val notification = if (Build.VERSION.SDK_INT >= 26)
+                          Notification.Builder(context, "nova_boot") else Notification.Builder(context)
+                      notification.setSmallIcon(android.R.drawable.ic_menu_view)
+                          .setContentTitle("Nova Control")
+                          .setContentText("Телефон перезапущен. Открой приложение, если панель не запустилась.")
+                          .setContentIntent(launch)
+                          .setAutoCancel(true)
+                      notificationManager.notify(501, notification.build())
+                  }
+              }
+          }
+
+          class ProfileReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  if (nm.isNotificationPolicyAccessGranted) nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: |
+          gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nova-Control-5.0-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
